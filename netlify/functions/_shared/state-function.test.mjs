@@ -1348,6 +1348,30 @@ function employeeOfMonthAward(employee, overrides = {}) {
   }
 }
 
+test('recognition writes enforce 150 characters for printable cards without altering old messages', async () => {
+  const key = 'all-star-recognition-v1'
+  const person = { id: 'emp-fixture', location: 'BrookViewE' }
+  const old = employeeOfMonthAward(person, {
+    id: 'old-star', type: 'star-of-day', note: 'x'.repeat(175),
+  })
+  const store = stateStore({ [key]: { [old.id]: old } })
+  async function write(type, length) {
+    const next = employeeOfMonthAward(person, { id: type, type, note: 'x'.repeat(length) })
+    return handleMutate(store, drawingAdmin, {
+      key,
+      mutation: { type: 'object-patch', set: { [next.id]: next }, remove: [] },
+    })
+  }
+  for (const type of ['star-of-day', 'star-shout-out']) {
+    const rejected = await write(type, 151)
+    assert.equal(rejected.status, 400)
+    assert.match((await rejected.json()).error, /150 characters or fewer/)
+    assert.equal((await write(type, 150)).status, 200)
+  }
+  assert.equal((await write('warren-employee-month', 151)).status, 200)
+  assert.equal((await store.get(key))[old.id].note.length, 175)
+})
+
 test('the server holds one Employee of the Month for the whole district each month', async () => {
   const [first, second] = employees.filter(row => row.location !== 'Admin')
     .filter((row, index, rows) => rows.findIndex(other => other.location === row.location) === index)

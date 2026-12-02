@@ -197,7 +197,12 @@ export function createRecognitionRecord(input, options = {}) {
     throw new Error('Say what the other reason was.')
   }
 
-  const note = String(input.note || '').trim().slice(0, 1000)
+  const message = String(input.note || '')
+  const note = message.trim().slice(0, 1000)
+  const limit = starCardMessageLimit(type)
+  if (limit && message.length > limit) {
+    throw new Error(starCardMessageLimitError(limit))
+  }
   // A Star of the Day has to say why the person shines. Without it managers can
   // click names onto the board with no reason attached, which is the whole point
   // of the award. The monthly draw writes its own note, so it is exempt.
@@ -259,6 +264,14 @@ export function createRecognitionRecord(input, options = {}) {
 // Liz, 2026-09-01: extended from Star of the Day to both nomination surfaces.
 // The monthly draw is exempt — it writes its own note.
 const MESSAGE_REQUIRED_TYPES = new Set(['star-of-day', 'shooting-star', 'star-shout-out'])
+
+export function starCardMessageLimit(type) {
+  return type === 'star-of-day' || type === 'star-shout-out' ? 150 : null
+}
+
+export function starCardMessageLimitError(limit) {
+  return `Star Card messages must be ${limit} characters or fewer.`
+}
 
 export function requiresStarMessage(type) {
   return MESSAGE_REQUIRED_TYPES.has(type)

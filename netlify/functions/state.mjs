@@ -8,6 +8,8 @@ import {
   MANAGER_GRADE_POSITIONS,
   employeesOfMonth,
   recognitionMonth,
+  starCardMessageLimit,
+  starCardMessageLimitError,
 } from '../../src/data/recognitionStore.js'
 import { monthlyDrawingStatus, recognitionTypeAllowedForRole } from '../../src/data/recognitionRules.js'
 import { payrollKeysInEntries, rosterIsRekeyed } from '../../src/data/payrollKeys.js'
@@ -948,6 +950,14 @@ export async function handleMutate(store, session, body, { roster = employees } 
   if (key === STAR_CARD_PRINTS_KEY) {
     printRecognitionMap = (await store.get(RECOGNITION_KEY, { type: 'json' })) || {}
     mutation = starCardPrintMutationForSession(mutation, session, printRecognitionMap, allowedEmployeeIds)
+  }
+  if (key === RECOGNITION_KEY && mutation?.type === 'object-patch') {
+    for (const record of Object.values(mutation.set || {})) {
+      const limit = starCardMessageLimit(record?.type)
+      if (limit && typeof record.note === 'string' && record.note.length > limit) {
+        return jsonResponse({ error: starCardMessageLimitError(limit) }, 400)
+      }
+    }
   }
   try {
     validateMutation(key, mutation)

@@ -46,6 +46,7 @@ import {
   replaceMonthlyWinner,
   setAsideEntries,
   requiresStarMessage,
+  starCardMessageLimit,
   schoolYearStartFor,
   DISTRICT_SUBMITTER_ID,
   OTHER_REASON,
@@ -361,8 +362,24 @@ export default function RecognitionProgram() {
 
   const surfaceSetters = { star: setStarForm, shout: setShoutForm, bonus: setBonusForm, ace: setAceForm }
   const clearConfirmation = surface => setConfirmations(current => ({ ...current, [surface]: null }))
+  const reportSubmissionError = (surface, message) => setFeedback({
+    type: 'error',
+    message,
+    ...(surface === 'bonus' ? { surface } : {}),
+  })
+  const openEmployeeOfMonthForm = monthKey => {
+    const lastDay = monthAwardDate(monthKey)
+    const today = localDateKey()
+    setFeedback(null)
+    clearConfirmation('bonus')
+    setBonusForm(current => ({
+      ...(current.type === EMPLOYEE_OF_MONTH_TYPE ? current : emptyRecognitionForm(EMPLOYEE_OF_MONTH_TYPE)),
+      date: lastDay > today ? today : lastDay,
+    }))
+  }
   const setFormValue = (surface, name, value) => {
     clearConfirmation(surface)
+    if (surface === 'bonus') setFeedback(current => current?.surface === surface ? null : current)
     surfaceSetters[surface](current => (
       // Reasons are per-type, so switching type must drop the previous
       // selections rather than silently carrying invalid ones forward.
@@ -389,7 +406,8 @@ export default function RecognitionProgram() {
   // card is the printable Star of the Day payload, or null for the surfaces that
   // do not produce one. It rides on the confirmation so the Print button stays
   // available after the form has been cleared for the next entry.
-  const finishConfirmedSubmission = (surface, message, card = null) => {
+  const finishConfirmedSubmission = (surface, message, card = null, awardMonth = null) => {
+    if (awardMonth) setEmployeeOfMonthMonth(awardMonth)
     surfaceSetters[surface](current => ({
       ...current,
       employeeIds: [],
@@ -398,7 +416,7 @@ export default function RecognitionProgram() {
       note: '',
       sourceName: '',
       // The bonus panel folds back up; the others have a fixed type.
-      ...(surface === 'bonus' ? { type: '' } : {}),
+      ...(surface === 'bonus' ? { type: '', ...(awardMonth ? { date: localDateKey() } : {}) } : {}),
     }))
     setLocalVersion(version => version + 1)
     setFeedback({ type: 'success', message })
@@ -452,7 +470,7 @@ export default function RecognitionProgram() {
         return
       }
     } catch (error) {
-      setFeedback({ type: 'error', message: error.message })
+      reportSubmissionError(surface, error.message)
       return
     }
     submitRecognition(surface, form)
@@ -530,6 +548,7 @@ export default function RecognitionProgram() {
     setSubmittingSurface(surface)
     let confirmationMessage = ''
     let card = null
+    let awardMonth = null
     try {
       if (!recognitionTypeAllowedForRole(role, form.type, canManageRecognitionAwards)) {
         throw new Error('Only a district administrator can record Warren Food Services Employee of the Month.')
@@ -550,7 +569,9 @@ export default function RecognitionProgram() {
       // One record each, tied by a group id when there is more than one.
       // Liz, 2026-10-27: five people who did something together earn five
       // stars and print one card.
-      const records = addRecognitionGroup(
+      // Keep the newly saved rows separate from the existing board used
+      // by the Employee of the Month duplicate check above.
+      const savedRecords = addRecognitionGroup(
         {
           ...form,
           recognizedBy: displayName || 'Authenticated manager',
@@ -561,7 +582,8 @@ export default function RecognitionProgram() {
           locationId: employee.location,
         })),
       )
-      const record = records[0]
+      const record = savedRecords[0]
+      awardMonth = record.type === EMPLOYEE_OF_MONTH_TYPE ? record.date.slice(0, 7) : null
       const who = chosen.length === 1
         ? employeeName(chosen[0])
         : `${chosen.slice(0, -1).map(employeeName).join(', ')} and ${employeeName(chosen.at(-1))}`
@@ -583,25 +605,25 @@ export default function RecognitionProgram() {
           otherReason: record.otherReason,
           message: record.note,
           recognizedBy: record.recognizedBy,
-          recognitionIds: records.map(saved => saved.id),
+          recognitionIds: savedRecords.map(saved => saved.id),
         }
-        : printableCards(records, id => recognitionName(nameMap, id))[0]?.card || null
+        : printableCards(savedRecords, id => recognitionName(nameMap, id))[0]?.card || null
       await confirmRecognitionSaved()
-      finishConfirmedSubmission(surface, confirmationMessage, card)
+      finishConfirmedSubmission(surface, confirmationMessage, card, awardMonth)
     } catch (error) {
       if (error.refused) {
         await loadSharedState().catch(() => undefined)
         setLocalVersion(version => version + 1)
-        setFeedback({ type: 'error', message: error.message })
+        reportSubmissionError(surface, error.message)
       } else if (confirmationMessage) {
         const pendingMessage = 'The entry is saved on this device, but the shared record is not confirmed yet. Do not submit it again—use Retry confirmation below.'
-        setFeedback({ type: 'error', message: pendingMessage })
+        if (surface !== 'bonus') reportSubmissionError(surface, pendingMessage)
         setConfirmations(current => ({
           ...current,
-          [surface]: { type: 'pending', message: pendingMessage, confirmationMessage, card },
+          [surface]: { type: 'pending', message: pendingMessage, confirmationMessage, card, awardMonth },
         }))
       } else {
-        setFeedback({ type: 'error', message: error.message })
+        reportSubmissionError(surface, error.message)
       }
     } finally {
       setSubmittingSurface(null)
@@ -615,17 +637,17 @@ export default function RecognitionProgram() {
     setFeedback(null)
     try {
       await confirmRecognitionSaved()
-      finishConfirmedSubmission(surface, confirmation.confirmationMessage, confirmation.card)
+      finishConfirmedSubmission(surface, confirmation.confirmationMessage, confirmation.card, confirmation.awardMonth)
     } catch (error) {
       if (error.refused) {
         await loadSharedState().catch(() => undefined)
         setLocalVersion(version => version + 1)
-        setFeedback({ type: 'error', message: error.message })
+        reportSubmissionError(surface, error.message)
         clearConfirmation(surface)
         return
       }
       const pendingMessage = 'The shared record is still not confirmed. Keep this page open and try again when the connection is restored.'
-      setFeedback({ type: 'error', message: pendingMessage })
+      if (surface !== 'bonus') reportSubmissionError(surface, pendingMessage)
       setConfirmations(current => ({
         ...current,
         [surface]: { ...current[surface], message: pendingMessage },
@@ -893,7 +915,7 @@ export default function RecognitionProgram() {
           </div>
         </div>
 
-        {feedback && (
+        {feedback && !feedback.surface && (
           <div
             role="status"
             className={`mt-5 rounded-xl border px-4 py-3 text-sm font-semibold ${feedback.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}
@@ -1006,6 +1028,7 @@ export default function RecognitionProgram() {
           <div className="space-y-6 order-1 lg:order-none">
             {bonusTypes.length > 0 && (
               <RecognitionEntryForm
+                anchorId="bonus-recognition"
                 surface="bonus"
                 form={bonusForm}
                 selectableTypes={bonusTypes}
@@ -1021,6 +1044,7 @@ export default function RecognitionProgram() {
                 canEdit={canEditRecognition}
                 isSubmitting={submittingSurface === 'bonus'}
                 confirmation={confirmations.bonus}
+                submitError={feedback?.surface === 'bonus' ? feedback.message : null}
                 onFieldChange={setFormValue}
                 onToggleCriterion={toggleCriterion}
                 onSubmit={event => beginSubmit('bonus', bonusForm, event)}
@@ -1097,6 +1121,8 @@ export default function RecognitionProgram() {
                 canEdit={canEditRecognition && canManageRecognitionAwards === true && recognitionOnly !== true}
                 saving={savingWinner}
                 onEdit={handleEditEmployeeOfMonth}
+                onRecord={openEmployeeOfMonthForm}
+                recordingBusy={submittingSurface === 'bonus' || confirmations.bonus?.type === 'pending'}
                 onRemove={handleRemoveEmployeeOfMonth}
               />
             )}
@@ -1153,6 +1179,7 @@ function RecognitionEntryForm({
   canEdit,
   isSubmitting,
   confirmation,
+  submitError,
   onFieldChange,
   onToggleCriterion,
   onSubmit,
@@ -1164,6 +1191,7 @@ function RecognitionEntryForm({
   const currentType = RECOGNITION_TYPE_MAP[form.type]
   const criteriaOptions = RECOGNITION_CRITERIA[form.type] || []
   const messageRequired = requiresStarMessage(form.type)
+  const cardMessageLimit = starCardMessageLimit(form.type)
   // The rest of the form waits on the type, not only the reasons: who can
   // receive a recognition depends on which one it is (a Shout-Out reaches
   // other buildings), so a recipient list shown first would be the wrong one.
@@ -1504,11 +1532,17 @@ function RecognitionEntryForm({
               required={messageRequired}
               value={form.note}
               onChange={event => onFieldChange(surface, 'note', event.target.value)}
-              maxLength={1000}
+              maxLength={cardMessageLimit ?? 1000}
+              aria-describedby={cardMessageLimit ? `${surface}-card-message-count` : undefined}
               rows={compact ? 2 : 3}
               placeholder={`Describe what made this ${currentType?.shortLabel || 'recognition'} special...`}
               className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 text-sm text-gray-800 placeholder:text-gray-300 focus:border-[#c28b24] focus:outline-none focus:ring-2 focus:ring-amber-100"
             />
+            {cardMessageLimit && (
+              <span id={`${surface}-card-message-count`} className="mt-1 block text-right text-xs text-gray-600">
+                {form.note.length}/{cardMessageLimit} characters
+              </span>
+            )}
             {messageRequired && (
               <span className="mt-1 block text-[11px] font-semibold text-[#9a651b]">
                 {form.type === 'star-of-day'
@@ -1520,9 +1554,14 @@ function RecognitionEntryForm({
 
           </>}
 
-          {canEdit && !awaitingType ? (
+          {canEdit && (!awaitingType || confirmation) ? (
             <div>
-              <button
+              {submitError && (
+                <p role="alert" className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-800">
+                  {submitError}
+                </p>
+              )}
+              {!awaitingType && <button
                 type="submit"
                 disabled={isSubmitting || confirmation?.type === 'pending'}
                 className={`inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-black uppercase tracking-wide text-white shadow-sm transition-colors disabled:cursor-wait ${confirmation?.type === 'saved' ? 'bg-emerald-600 hover:bg-emerald-600' : confirmation?.type === 'pending' ? 'bg-amber-600' : 'bg-[#ad741e] hover:bg-[#8f5d16]'}`}
@@ -1537,7 +1576,7 @@ function RecognitionEntryForm({
                       : isAceBuck && chosenIds.length > 1
                         ? `Award ${chosenIds.length} Star Coach Bucks`
                         : (currentType?.actionLabel || 'Add to the All-Star board')}
-              </button>
+              </button>}
               {confirmation && (
                 <div
                   role="status"
@@ -2106,6 +2145,8 @@ function EmployeeOfMonthPanel({
   saving,
   onEdit,
   onRemove,
+  onRecord,
+  recordingBusy,
 }) {
   // Keyed to the award, as in MonthlyDrawing, so it closes by itself once
   // the change lands or the month changes.
@@ -2140,16 +2181,25 @@ function EmployeeOfMonthPanel({
         <input
           type="month"
           value={monthKey}
+          max={localDateKey().slice(0, 7)}
           onChange={event => setMonthKey(event.target.value)}
           className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-xs"
         />
       </label>
 
       {awards.length === 0 && (
-        <p className="mt-4 rounded-lg border border-dashed border-gray-200 bg-gray-50 px-3 py-3 text-xs text-gray-500">
-          No Employee of the Month recorded for {formatMonth(monthKey)}.
-          {canEdit && ' Record one from Bonus recognition above.'}
-        </p>
+        <div className="mt-4 rounded-lg border border-dashed border-gray-200 bg-gray-50 px-3 py-3 text-xs text-gray-500">
+          <p>No Employee of the Month recorded for {formatMonth(monthKey)}.</p>
+          {canEdit && !recordingBusy && /^\d{4}-\d{2}$/.test(monthKey) && monthKey <= localDateKey().slice(0, 7) && (
+            <a
+              href="#bonus-recognition"
+              onClick={() => onRecord(monthKey)}
+              className="mt-2 inline-block rounded-lg border border-[#c28b24] bg-white px-3 py-2 font-bold text-[#7a4b12]"
+            >
+              Record for {formatMonth(monthKey)}
+            </a>
+          )}
+        </div>
       )}
       {/* Only possible for a month recorded before the one-per-month rule.
           Said plainly, because the fix is the administrator's to make. */}

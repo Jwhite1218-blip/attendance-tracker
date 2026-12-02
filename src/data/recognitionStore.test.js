@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ALL_STAR_REASON_OPTIONS,
+  RECOGNITION_CRITERIA,
   createRecognitionRecord,
   drawMonthlyAllStar,
   getEmployeeStarCount,
@@ -54,6 +55,18 @@ function recognition(overrides = {}) {
     ...overrides,
   }
 }
+
+test('new printable Star Card messages allow 150 characters without changing other awards', () => {
+  for (const type of ['star-of-day', 'star-shout-out']) {
+    const input = { ...recognition(), type, criteria: [RECOGNITION_CRITERIA[type][0]] }
+    assert.equal(createRecognitionRecord({ ...input, note: 'x'.repeat(150) }).note.length, 150)
+    assert.throws(() => createRecognitionRecord({ ...input, note: 'x'.repeat(151) }), /150 characters or fewer/)
+  }
+  assert.equal(createRecognitionRecord({
+    ...recognition(), type: 'warren-employee-month',
+    criteria: [RECOGNITION_CRITERIA['warren-employee-month'][0]], note: 'x'.repeat(151),
+  }).note.length, 151)
+})
 
 test('recognition records preserve approved program criteria', () => {
   assert.deepEqual(createRecognitionRecord({
